@@ -22,9 +22,9 @@ namespace KColorSchemeMenu
  * All actions are in an action group and when one of the actions is triggered the scheme
  * referenced by this action is activated.
  *
- * Scheme names that contain a slash are shown under a submenu for the group prefix
- * (e.g. "Persona/Tomboy (Light)" → submenu "Persona", action "Tomboy (Light)").
- * Entries are sorted by the scheme Name= value by default.
+ * Optional [General] Group= (or KColorSchemeModel::GroupRole) places schemes in a
+ * submenu; Name= stays the action label (e.g. Group=Persona, Name="Tomboy (Light)").
+ * Entries are sorted by group, then Name=.
  *
  * @since 5.107
  */

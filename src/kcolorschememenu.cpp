@@ -10,7 +10,9 @@
 #include <KActionMenu>
 #include <KColorSchemeManager>
 #include <KColorSchemeModel>
+#include <KConfigGroup>
 #include <KLocalizedString>
+#include <KSharedConfig>
 
 #include <QActionGroup>
 #include <QHash>
@@ -26,30 +28,28 @@ constexpr int defaultSchemeRow = 0;
 namespace
 {
 struct SchemeEntry {
-    QString fullName;
+    QString name;
     QString group;
-    QString leafName;
     QString path;
     QString id;
     QModelIndex index;
 };
 
-QString schemeLeafName(const QString &fullName)
-{
-    const int slash = fullName.indexOf(QLatin1Char('/'));
-    if (slash <= 0 || slash + 1 >= fullName.size()) {
-        return fullName;
-    }
-    return fullName.mid(slash + 1);
-}
+// Matches KColorSchemeModel::GroupRole (Qt::UserRole + 2) once kcolorscheme
+// exposes it. Fall back to reading [General] Group= from the scheme file.
+constexpr int ColorSchemeGroupRole = Qt::UserRole + 2;
 
-QString schemeGroupName(const QString &fullName)
+QString schemeGroupFor(const QModelIndex &index, const QString &path)
 {
-    const int slash = fullName.indexOf(QLatin1Char('/'));
-    if (slash <= 0) {
+    const QString fromModel = index.data(ColorSchemeGroupRole).toString();
+    if (!fromModel.isEmpty()) {
+        return fromModel;
+    }
+    if (path.isEmpty()) {
         return {};
     }
-    return fullName.left(slash);
+    const KSharedConfigPtr config = KSharedConfig::openConfig(path, KConfig::SimpleConfig);
+    return KConfigGroup(config, QStringLiteral("General")).readEntry(QStringLiteral("Group"), QString());
 }
 }
 
@@ -64,10 +64,8 @@ KActionMenu *KColorSchemeMenu::createMenu(KColorSchemeManager *manager, QObject 
             // Reset to default
             manager->activateScheme(QModelIndex());
         } else {
-            // Prefer the full scheme name stored on the action. Display text may be only the
-            // leaf ("Tomboy (Light)") when the scheme lives under a Group/Name submenu.
-            // KXmlGui's KAcceleratorManager may inject accelerators into action texts, so strip
-            // those when falling back to text (see KColorSchemeManager::saveSchemeToConfigFile).
+            // Prefer Name stored on the action. KXmlGui's KAcceleratorManager may
+            // inject accelerators into action texts (see saveSchemeToConfigFile).
             QString schemeName = action->property("colorSchemeName").toString();
             if (schemeName.isEmpty()) {
                 schemeName = action->text();
@@ -80,10 +78,10 @@ KActionMenu *KColorSchemeMenu::createMenu(KColorSchemeManager *manager, QObject 
     const auto model = manager->model();
 
     auto makeAction =
-        [&](QObject *parentObject, const QString &leafName, const QString &fullName, const QString &path, const QString &id, const QModelIndex &index) {
-            QAction *action = new QAction(leafName, parentObject);
+        [&](QObject *parentObject, const QString &name, const QString &path, const QString &id, const QModelIndex &index) {
+            QAction *action = new QAction(name, parentObject);
             action->setData(path);
-            action->setProperty("colorSchemeName", fullName);
+            action->setProperty("colorSchemeName", name);
             action->setActionGroup(group);
             action->setCheckable(true);
             if (id == manager->activeSchemeId()) {
@@ -102,7 +100,7 @@ KActionMenu *KColorSchemeMenu::createMenu(KColorSchemeManager *manager, QObject 
         const QModelIndex index = model->index(defaultSchemeRow, 0);
         const QString name = index.data(KColorSchemeModel::NameRole).toString();
         QAction *defaultAction =
-            makeAction(menu, name, name, index.data(KColorSchemeModel::PathRole).toString(), index.data(KColorSchemeModel::IdRole).toString(), index);
+            makeAction(menu, name, index.data(KColorSchemeModel::PathRole).toString(), index.data(KColorSchemeModel::IdRole).toString(), index);
         menu->addAction(defaultAction);
     }
 
@@ -111,18 +109,21 @@ KActionMenu *KColorSchemeMenu::createMenu(KColorSchemeManager *manager, QObject 
     for (int i = 1; i < model->rowCount(); ++i) {
         const QModelIndex index = model->index(i, 0);
         SchemeEntry entry;
-        entry.fullName = index.data(KColorSchemeModel::NameRole).toString();
+        entry.name = index.data(KColorSchemeModel::NameRole).toString();
         entry.path = index.data(KColorSchemeModel::PathRole).toString();
         entry.id = index.data(KColorSchemeModel::IdRole).toString();
         entry.index = index;
-        entry.group = schemeGroupName(entry.fullName);
-        entry.leafName = schemeLeafName(entry.fullName);
+        entry.group = schemeGroupFor(index, entry.path);
         entries.push_back(std::move(entry));
     }
 
-    // Default sort: by scheme Name= (locale-aware). Group prefixes keep groups ordered too.
+    // Sort by group, then by Name= (locale-aware). Ungrouped schemes sort first.
     std::sort(entries.begin(), entries.end(), [](const SchemeEntry &left, const SchemeEntry &right) {
-        return QString::localeAwareCompare(left.fullName, right.fullName) < 0;
+        const int groupCmp = QString::localeAwareCompare(left.group, right.group);
+        if (groupCmp != 0) {
+            return groupCmp < 0;
+        }
+        return QString::localeAwareCompare(left.name, right.name) < 0;
     });
 
     QHash<QString, QMenu *> groupMenus;
@@ -136,7 +137,7 @@ KActionMenu *KColorSchemeMenu::createMenu(KColorSchemeManager *manager, QObject 
             }
             parentMenu = subMenu;
         }
-        parentMenu->addAction(makeAction(parentMenu, entry.leafName, entry.fullName, entry.path, entry.id, entry.index));
+        parentMenu->addAction(makeAction(parentMenu, entry.name, entry.path, entry.id, entry.index));
     }
 
     const auto groupActions = group->actions();
